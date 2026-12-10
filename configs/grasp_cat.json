@@ -1,0 +1,13 @@
+{
+  "_comment": "Grasp in the OBJECT frame (meters). position_m null = center of the model's bounding box. approach_axis: direction the gripper moves to reach the object. closing_axis: direction the fingers close. Check it with scripts/grasp_demo.py --gt-only and adjust. opening_m / finger_len_m: MEASURE these on your SO-101 gripper.",
+  "position_m": null,
+  "approach_axis": [0.0, 0.0, -1.0],
+  "closing_axis": [1.0, 0.0, 0.0],
+  "opening_m": 0.06,
+  "finger_len_m": 0.05,
+  "success_tolerance": {
+    "lateral_mm": 10.0,
+    "approach_deg": 15.0,
+    "_comment": "A grasp counts as 'would still succeed' if the grasp point moves less than lateral_mm along the closing axis and the approach tilts less than approach_deg. Set lateral_mm = (gripper opening - object width at the grasp) / 2."
+  }
+}

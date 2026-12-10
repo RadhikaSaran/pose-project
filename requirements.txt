@@ -1,0 +1,7 @@
+# For the analysis scripts (voting, PnP, evaluation, grasp demo). Runs on any machine, no GPU.
+numpy>=1.17
+opencv-python>=4.5
+pandas>=1.0
+matplotlib>=3.0
+trimesh>=3.9
+# optional: scipy (faster ADD-S for symmetric objects), pytest

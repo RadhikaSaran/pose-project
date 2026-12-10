@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+results/pvnet_raw/
+results/fp_debug/
+data/
+third_party/
+results/
+demo_output/
+*.pth
+*.npz
+*.tar.gz
