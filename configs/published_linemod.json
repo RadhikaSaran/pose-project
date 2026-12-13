@@ -1,0 +1,21 @@
+{
+  "_note": "Published LINEMOD results used for comparison (not re-run). Check each number against the paper before submitting.",
+  "cat": [
+    {
+      "method": "PVNet, paper (Peng et al., CVPR 2019)",
+      "input": "RGB",
+      "ADD-0.1d acc (%)": 79.34,
+      "2D proj <5px acc (%)": 99.30,
+      "source": "PVNet paper, Table 3 (ADD(-S)) and Table 2 (2D projection), LINEMOD",
+      "protocol": "standard LINEMOD test split; trained on the real training images + 20,000 synthetic images (10k renders + 10k cut-and-paste)"
+    },
+    {
+      "method": "FoundationPose, paper (Wen et al., CVPR 2024)",
+      "input": "RGB-D",
+      "ADD-0.1d acc (%)": 100.0,
+      "2D proj <5px acc (%)": null,
+      "source": "FoundationPose paper, Table 2 (LINEMOD, ADD-0.1d)",
+      "protocol": "model-free setup: 16 reference images from the training split (following FS6D), no fine-tuning on LINEMOD. The paper has no per-object model-based LINEMOD table."
+    }
+  ]
+}

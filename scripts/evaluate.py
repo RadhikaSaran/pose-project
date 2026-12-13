@@ -1,15 +1,18 @@
 """STEP 5 (any machine): results table + plots from the per-frame CSVs.
 
-Compares only frames present in EVERY method's CSV (and in results/subset.txt
-if it exists), so the comparison is always on the same frames.
+Compares only frames present in EVERY method's CSV (and in --subset if given),
+so the comparison is always on the same frames.
 
 Usage:
     python scripts/evaluate.py
-    python scripts/evaluate.py --methods pvnet_ours pvnet_official foundationpose_pvnet
-Writes results/summary.md, results/summary.csv, results/cdf_*.png
+    python scripts/evaluate.py --methods pvnet_ours pvnet_ours_weighted --published cat
+    python scripts/evaluate.py --methods pvnet_ours pvnet_ours_demo --subset results/subset.txt --out ablation
+Writes results/<out>.md, results/<out>.csv, results/<out>_cdf_*.png
+(with --published: also results/<out>_vs_published.md, our numbers next to the papers')
 """
 import argparse
 import glob
+import json
 import os
 
 import matplotlib
@@ -67,9 +70,34 @@ def cdf(ax, values, label):
     ax.plot(v, np.arange(1, len(v) + 1) / max(len(values), 1), label=label)
 
 
+def compare_published(table, cls, n_frames, out):
+    """Our measured accuracies next to the numbers reported in the papers."""
+    with open(os.path.join(PROJECT, 'configs', 'published_linemod.json')) as f:
+        pub = json.load(f).get(cls, [])
+    cols = ['ADD-0.1d acc (%)', '2D proj <5px acc (%)']
+    fmt = lambda v: '-' if v is None or (isinstance(v, float) and np.isnan(v)) else '%.1f' % v
+    lines = ['| method | input | source | ' + ' | '.join(cols) + ' |', '|---|---|---|' + '---|' * len(cols)]
+    for name, row in table.iterrows():
+        lines.append('| %s | RGB | measured here, %d test frames | %s |' % (
+            name, n_frames, ' | '.join(fmt(row[c]) for c in cols)))
+    notes = []
+    for i, p in enumerate(pub, 1):
+        lines.append('| %s [%d] | %s | published | %s |' % (
+            p['method'], i, p['input'], ' | '.join(fmt(p.get(c)) for c in cols)))
+        notes.append('[%d] %s. Protocol: %s' % (i, p['source'], p['protocol']))
+    text = '\n'.join(lines) + '\n\n' + '\n\n'.join(notes) + '\n'
+    with open(os.path.join(RES, out + '_vs_published.md'), 'w') as f:
+        f.write(text)
+    print('\nCompared with published results:\n' + text)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--methods', nargs='*', default=None)
+    ap.add_argument('--subset', default=None, help='frame list (e.g. results/subset.txt) to restrict to')
+    ap.add_argument('--out', default='summary', help='output name inside results/')
+    ap.add_argument('--published', default=None, metavar='CLS',
+                    help='add the published numbers for this object from configs/published_linemod.json')
     args = ap.parse_args()
 
     names = args.methods or [os.path.basename(p)[:-4] for p in sorted(glob.glob(os.path.join(RES, '*.csv')))
@@ -79,18 +107,19 @@ def main():
         raise SystemExit('No result CSVs found in ' + RES)
 
     common = set.intersection(*[set(d['frame']) for d in dfs.values()])
-    sub = os.path.join(RES, 'subset.txt')
-    if os.path.exists(sub):
-        common &= set(np.loadtxt(sub, dtype=int).ravel().tolist())
+    if args.subset:
+        common &= set(np.loadtxt(args.subset, dtype=int).ravel().tolist())
     print('Comparing %d methods on %d common frames' % (len(dfs), len(common)))
     dfs = {n: d[d['frame'].isin(common)].sort_values('frame') for n, d in dfs.items()}
 
     table = pd.DataFrame({LABELS.get(n, n): summarize(d) for n, d in dfs.items()}).T
-    table.to_csv(os.path.join(RES, 'summary.csv'))
-    with open(os.path.join(RES, 'summary.md'), 'w') as f:
+    table.to_csv(os.path.join(RES, args.out + '.csv'))
+    with open(os.path.join(RES, args.out + '.md'), 'w') as f:
         f.write('Evaluated on %d common frames.\n\n' % len(common))
         f.write(to_markdown(table.round(2)) + '\n')
     print(table.round(2).to_string())
+    if args.published:
+        compare_published(table, args.published, len(common), args.out)
 
     for col, xlabel, fname, xmax in [('rot_err_deg', 'rotation error (deg)', 'cdf_rotation.png', 20),
                                      ('trans_err_cm', 'translation error (cm)', 'cdf_translation.png', 5),
@@ -106,7 +135,7 @@ def main():
         ax.grid(alpha=0.3)
         ax.legend(fontsize=7)
         fig.tight_layout()
-        fig.savefig(os.path.join(RES, fname), dpi=200)
+        fig.savefig(os.path.join(RES, fname if args.out == 'summary' else args.out + '_' + fname), dpi=200)
         plt.close(fig)
 
     kp = os.path.join(RES, 'keypoint_check.csv')
@@ -114,7 +143,7 @@ def main():
         k = pd.read_csv(kp)
         print('\nKeypoint check (mean px distance per frame, median over frames):')
         print(k.drop(columns='frame').median().round(2).to_string())
-    print('\nWrote summary.md, summary.csv and CDF plots to', RES)
+    print('\nWrote %s.md, %s.csv and CDF plots to %s' % (args.out, args.out, RES))
 
 
 if __name__ == '__main__':

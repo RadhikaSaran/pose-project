@@ -38,6 +38,11 @@ This notebook runs the PVNet half of the project from start to finish:
 2. fine-tune PVNet on the cat's training photos, then run it (GPU) → object pixels + arrows
 3. run **my voting + PnP** → pose for every test photo
 4. measure errors, make the results table, graphs, and grasp pictures
+5. put my numbers next to the **published** PVNet and FoundationPose results, and collect everything
+   the paper needs into one folder (`results/paper/`)
+
+FoundationPose is not re-run here: as agreed with my professor, I compare against its published LINEMOD
+result (it needs a heavy Docker/GPU setup). The test frames are the standard LINEMOD test split used by PVNet.
 
 **Before you start:** menu **Runtime → Change runtime type → T4 GPU → Save**.
 Then run the cells **one at a time, top to bottom** (click ▶ on each, or Shift+Enter).
@@ -239,8 +244,9 @@ md(r"""
 
 Every frame is scored against the true pose. About 10–20 minutes (it runs on Colab's CPU).
 
-**For reference:** with the un-fine-tuned demo checkpoint, a 20-frame test gave ~70% on the
-2D-projection metric and ~15% on ADD (paper: ~79% ADD). Step 8 measures how much fine-tuning helped.
+**For reference** (20 test photos, before the full run): the un-fine-tuned demo checkpoint gave 15% ADD
+and 70% 2D projection; after only 8 minutes of fine-tuning on a laptop CPU, 50% ADD and 100% 2D projection.
+The PVNet paper reports 79.3% ADD and 99.3% 2D projection for the cat.
 """)
 code(r"""
 !python scripts/run_pvnet_voting.py --pvnet-root /content/clean-pvnet --cls $CLS
@@ -268,18 +274,25 @@ code(r"""
 """)
 
 md(r"""
-## 9. Results table and graphs
+## 9. Results table, graphs, and comparison with the papers
 
-`results/summary.md` is your main table. The graphs show, for each error size, what fraction of
-photos were at least that accurate (higher curve = better).
+- `results/summary.md`: **main table**, all ~1000 test photos.
+- `results/summary_vs_published.md`: my numbers next to the published PVNet and FoundationPose numbers.
+- `results/ablation.md`: the step-8 ablations, on the same 200 photos.
+
+The graphs show, for each error size, what fraction of photos were at least that accurate (higher curve = better).
+
+**How fair is the comparison with the papers?** Same object, same standard test split, same metrics
+(ADD < 10% of the object's size; 2D projection < 5 px). Differences to state in the report:
+PVNet's paper also trained on 20,000 synthetic images (I fine-tuned on the 177 real training photos only);
+FoundationPose uses depth (RGB-D) and its LINEMOD number is from its model-free setup (16 reference photos).
 """)
 code(r"""
-!python scripts/evaluate.py --methods pvnet_ours pvnet_ours_weighted
-print(open('results/summary.md').read())
+!python scripts/evaluate.py --methods pvnet_ours pvnet_ours_weighted --published $CLS
 for p in ['results/cdf_rotation.png', 'results/cdf_translation.png', 'results/cdf_add.png']:
     display(Image(p, width=420))
-print('\nAblations (same 200 frames):')
-!python scripts/evaluate.py --methods pvnet_ours pvnet_ours_demo pvnet_ours_noblob pvnet_ours_unweighted
+print('\n==== Ablations (same 200 frames) ====')
+!python scripts/evaluate.py --methods pvnet_ours pvnet_ours_demo pvnet_ours_noblob pvnet_ours_unweighted --subset results/subset.txt --out ablation
 """)
 
 md(r"""
@@ -297,11 +310,48 @@ code(r"""
 !python scripts/grasp_demo.py --pvnet-root /content/clean-pvnet --cls $CLS --methods pvnet_ours --n 6
 for p in sorted(glob.glob('results/vis/vis_*.png'))[:3] + sorted(glob.glob('results/vis/worst_*.png'))[:2] + sorted(glob.glob('results/grasp/*.png'))[:3]:
     print(p); display(Image(p, width=420))
+import pandas as pd
+if os.path.exists('results/grasp_summary.csv'):
+    print('Grasp: how far the gripper lands from where it should be'); print(pd.read_csv('results/grasp_summary.csv').to_string())
 """)
 
-md("## 11. Save results (to Drive + download a zip)")
+md(r"""
+## 11. Collect everything the paper needs
+
+Copies the tables and the best figures into `results/paper/`, and writes `results/paper/ALL_NUMBERS.md`
+with every table in one place. That file plus the figures is what we use to write the first draft.
+""")
 code(r"""
-!cd /content/pose-project && zip -qr /content/pvnet_results.zip results -x 'results/pvnet_raw/*'
+import shutil
+P = 'results/paper'; os.makedirs(P, exist_ok=True)
+picks = (['results/network_preview.png'] + sorted(glob.glob('results/explain/*.png')) +
+         ['results/cdf_rotation.png', 'results/cdf_translation.png', 'results/cdf_add.png'] +
+         sorted(glob.glob('results/vis/vis_*.png'))[:3] + sorted(glob.glob('results/vis/worst_*.png'))[:2] +
+         sorted(glob.glob('results/grasp/*.png'))[:3] + sorted(glob.glob('results/check/*.png'))[:1])
+for p in picks:
+    if os.path.exists(p):
+        shutil.copy(p, os.path.join(P, os.path.relpath(p, 'results').replace(os.sep, '_')))
+
+def section(title, path):
+    if not os.path.exists(path): return ''
+    return f'## {title}\n\n' + open(path).read().strip() + '\n\n'
+txt = '# All numbers (LINEMOD ' + CLS + ')\n\n'
+txt += section('Main results (all test photos)', 'results/summary.md')
+txt += section('Compared with published results', 'results/summary_vs_published.md')
+txt += section('Ablations (200 test photos)', 'results/ablation.md')
+if os.path.exists('results/grasp_summary.csv'):
+    txt += '## Grasp error\n\n```\n' + pd.read_csv('results/grasp_summary.csv').to_string() + '\n```\n\n'
+if os.path.exists('results/keypoint_check.csv'):
+    k = pd.read_csv('results/keypoint_check.csv').drop(columns='frame').median().round(2)
+    txt += '## Keypoint error (px, median over frames)\n\n```\n' + k.to_string() + '\n```\n'
+open(f'{P}/ALL_NUMBERS.md', 'w').write(txt)
+print(txt)
+print('Figures in', P, ':', sorted(os.listdir(P)))
+""")
+
+md("## 12. Save results (to Drive + download a zip)")
+code(r"""
+!cd /content/pose-project && zip -qr /content/pvnet_results.zip results -x 'results/pvnet_raw/*' 'results/pvnet_raw_demo/*'
 if DRIVE_DIR:
     !cp /content/pvnet_results.zip "$DRIVE_DIR/"
     print('Saved to Google Drive:', DRIVE_DIR + '/pvnet_results.zip')
@@ -311,8 +361,8 @@ files.download('/content/pvnet_results.zip')
 
 md(r"""
 ### Next
-- FoundationPose comparison: separate step (needs its own setup).
-- Copy the numbers from `summary.md` and the pictures into your report.
+Unzip `pvnet_results.zip` and use `results/paper/ALL_NUMBERS.md` and the figures in `results/paper/`
+as the source for every number and figure in the paper.
 """)
 
 nb = {'nbformat': 4, 'nbformat_minor': 0,
