@@ -13,11 +13,13 @@ box. Everything after the network output is implemented here.
 | | ADD-0.1d | 2D projection | Rot. median | Trans. median |
 |---|---|---|---|---|
 | This work (fine-tuned on 177 real images) | 55.3% | 99.8% | 1.51° | 1.37 cm |
+| This work + scale calibration (17 held-out training images) | **85.5%** | 99.8% | 1.51° | 0.67 cm |
 | PVNet paper (real + 20k synthetic images) | 79.3% | 99.3% | | |
 | FoundationPose paper (RGB-D) | 100.0% | | | |
 
 - Keypoints are within 1.3 px of the ground truth. 94% of the translation error lies along the viewing ray,
-  caused by a ~1.6% systematic scale bias. Rescaling the distance by that amount would give 87% ADD-0.1d.
+  caused by a ~1.6% systematic scale bias. Measuring the bias on 17 held-out training images (−1.31%) and
+  dividing it out raises ADD-0.1d to 85.5%, above the published PVNet result.
 - With the SO-101 gripper (150 mm opening), 99.9% of the estimated poses would give a successful grasp,
   including 447 of the 448 poses that ADD-0.1d rejects.
 

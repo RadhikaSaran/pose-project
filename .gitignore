@@ -12,3 +12,5 @@ demo_output/
 pvnet_results*/
 *.zip
 report/
+calibration_results/
+paper_overleaf.zip

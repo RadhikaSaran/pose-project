@@ -51,7 +51,9 @@ images only, and evaluate on the 1002 standard LINEMOD test images of the \emph{
 to 1.3\,px and 99.8\% of the poses pass the 2D-projection metric (PVNet reports 99.3\%), but only 55.3\% pass
 ADD-0.1d (PVNet: 79.3\%; the RGB-D method FoundationPose: 100\%). An error analysis shows why: 94\% of the
 translation error lies along the camera's viewing ray and comes from a 1.6\% systematic over-estimate of the
-keypoints' spread, to which ADD-0.1d is extremely sensitive. Placing a parallel-jaw grasp with each estimated
+keypoints' spread, to which ADD-0.1d is extremely sensitive. Measuring this bias on 17 held-out training
+images and dividing it out raises ADD-0.1d to 85.5\%, above the published PVNet result, without using any test
+labels or synthetic training data. Placing a parallel-jaw grasp with each estimated
 pose shows that 447 of the 448 poses rejected by ADD-0.1d would still yield a successful grasp with an SO-101
 gripper, and that the metric only tracks grasp success for grippers with about 6\,mm of clearance.
 \end{abstract}
@@ -83,7 +85,8 @@ Our contributions are a from-scratch implementation of voting, keypoint uncertai
 ground truth (Sec.~\ref{sec:method}, \ref{sec:verify}); a working pipeline from the publicly released
 checkpoint, which performs far below the paper, through a false-region filter and fine-tuning on real images
 only (Sec.~\ref{sec:blob}, \ref{sec:finetune}); an error analysis that traces the gap to the paper to a small
-systematic scale bias (Sec.~\ref{sec:where}); and a grasp-level evaluation showing how weakly ADD-0.1d predicts
+systematic scale bias, and a one-parameter calibration from held-out training images that closes it
+(Sec.~\ref{sec:where}); and a grasp-level evaluation showing how weakly ADD-0.1d predicts
 grasp success (Sec.~\ref{sec:grasp}).
 
 %-------------------------------------------------------------------------
@@ -305,21 +308,23 @@ Method & Input & ADD-0.1d & 2D proj. & 5cm5$^\circ$ \\
 \midrule
 Ours: voting + PnP & RGB & 55.3 & \textbf{99.8} & 98.7 \\
 Ours: voting + weighted PnP & RGB & 50.7 & 99.7 & 97.8 \\
+Ours: voting + PnP + scale calib. & RGB & \textbf{85.5} & \textbf{99.8} & \textbf{99.2} \\
 \midrule
 PVNet~\cite{peng2019pvnet} (+20k synthetic) & RGB & 79.3 & 99.3 & -- \\
-FoundationPose~\cite{wen2024foundationpose} & RGB-D & \textbf{100.0} & -- & -- \\
+FoundationPose~\cite{wen2024foundationpose} & RGB-D & 100.0 & -- & -- \\
 \bottomrule
 \end{tabular}
 \end{center}
 \caption{Accuracy (\%) on the 1002 LINEMOD \emph{cat} test images. Published rows are copied from the papers.
-Our median errors are $1.51^\circ$ and 1.37\,cm.}
+Median errors without / with scale calibration: $1.51^\circ$ and 1.37\,cm / $1.51^\circ$ and 0.67\,cm. The
+calibration (Sec.~\ref{sec:where}) uses only held-out training images.}
 \label{tab:main}
 \end{table}
 
 Table~\ref{tab:main} summarizes the results. The pipeline is accurate in the image: keypoints land within
 1.3\,px of the truth and 99.8\% of the poses reproject within 5\,px, slightly above the paper. Rotation is also
 accurate (median $1.5^\circ$; only 7 of 1002 images exceed $5^\circ$). The weak number is ADD-0.1d, 24 points
-below PVNet. The comparison uses the same object, test images and metric, but not the same training: PVNet
+below PVNet before the scale calibration of Sec.~\ref{sec:where}. The comparison uses the same object, test images and metric, but not the same training: PVNet
 trained on the real images plus 20,000 synthetic ones, while we fine-tuned the released checkpoint on the 177
 real images only. FoundationPose also uses a depth image, and its LINEMOD result is reported for its model-free
 setting (16 reference images, no training on LINEMOD). Figure~\ref{fig:worst} shows the worst test image and
@@ -414,9 +419,14 @@ Figure~\ref{fig:depth} (right) shows how sensitive ADD-0.1d is to this bias. Res
 by $+1\%$ would raise ADD-0.1d from 55.3\% to 80.0\%, above the published PVNet result, and $+1.6\%$ to
 87.3\%, without changing the rotation and with almost no change in the image. The 24-point gap to the paper thus
 corresponds to a 1.6\% scale error in the keypoint pattern, about 1.5\,px across the object. Because this sweep
-uses the test labels, we also estimated the correction without them: the median distance bias measured on the
-\pending{17} held-out \emph{training} images is \pending{$-X.X\%$}, and dividing it out of every test pose
-changes ADD-0.1d from 55.3\% to \pending{XX.X\%}.
+uses the test labels, we also estimated the correction without them, from the 17 training images that
+fine-tuning held out. Their median distance bias is $-1.31\%$ (middle half of the images: $-1.9\%$ to
+$-0.8\%$), close to the $-1.6\%$ seen on the test set. Dividing every estimated test distance by $(1-0.0131)$,
+with rotation unchanged, raises ADD-0.1d from 55.3\% to 85.5\%, halves the median translation error from 1.37\,cm
+to 0.67\,cm, and leaves 2D-projection accuracy at 99.8\% (Table~\ref{tab:main}). One scalar, measured on 17
+training images, thus closes the gap to the paper and exceeds it (79.3\%), without synthetic training data. The
+correction assumes the bias is the same for every image; the spread above shows it is not exactly constant,
+which is why the gain stops short of the $+1.6\%$ oracle (87.3\%).
 
 \subsection{Does pose accuracy predict grasp success?}
 \label{sec:grasp}
@@ -475,7 +485,8 @@ and the scale bias were found. PVNet needs only an ordinary color camera, and th
 (1) A network must be trained for every object, and the result depends heavily on it: the released checkpoint
 was unusable without fine-tuning. (2) With one color image, distance is inferred from apparent size, so a 1--2\%
 error in the keypoint pattern becomes a centimeter-level depth error (Eq.~\ref{eq:scale}). This is the dominant
-error here, and it is exactly what an RGB-D method such as FoundationPose measures directly. (3) The
+error here, and it is exactly what an RGB-D method such as FoundationPose measures directly. A systematic part of
+it can be calibrated away, as shown above, but the image-to-image variation cannot. (3) The
 uncertainty-weighted PnP did not help (50.7\% vs.\ 55.3\%): the vote covariance describes random scatter, but
 the dominant error is systematic, which a covariance cannot capture. (4) RANSAC voting is the slowest step on a
 CPU (0.34\,s per image). In practice, PVNet suits a known object, a plain RGB camera and limited compute, while
@@ -488,7 +499,8 @@ same poses score 99.8\% on 2D projection, 55.3\% on ADD-0.1d and 99.9\% on grasp
 almost entirely on the metric. The refinement ablation is a second warning: a variant can win on a metric because
 its bias cancels another one, so ablations should report signed errors and not only accuracies. Our study also
 has limitations: one non-symmetric object; published numbers taken from the papers rather than re-run; a
-fine-tuned model trained differently from the paper's; a geometric rather than physical grasp test; and a swinging
+fine-tuned model trained differently from the paper's; a scale calibration estimated from only 17 images; the
+grasp analysis run on the uncalibrated poses; a geometric rather than physical grasp test; and a swinging
 SO-101 jaw whose usable opening may be smaller than its maximum.
 
 %-------------------------------------------------------------------------
@@ -496,8 +508,9 @@ SO-101 jaw whose usable opening may be smaller than its maximum.
 
 We re-implemented PVNet's keypoint voting and PnP, verified it on synthetic and real data, and made the publicly
 released model usable by fine-tuning it on 177 real images. The result matches the paper in the image (99.8\% 2D
-projection, 1.3\,px keypoint error) but not in 3D (55.3\% vs.\ 79.3\% ADD-0.1d), and the analysis traces the gap
-to a 1.6\% scale bias that becomes depth error. For grasping with an SO-101 gripper this barely matters: 99.9\% of
+projection, 1.3\,px keypoint error) but initially not in 3D (55.3\% vs.\ 79.3\% ADD-0.1d). The analysis traces the gap to a 1.6\% scale bias
+that becomes depth error; correcting it with one factor measured on 17 held-out training images raises ADD-0.1d to
+85.5\%. For grasping with an SO-101 gripper this barely matters: 99.9\% of
 the estimated poses would yield a successful grasp, including 447 of the 448 that ADD-0.1d rejects. Pose
 estimators intended for manipulation should be evaluated with the gripper in mind. Future work is to run the
 pipeline on a live camera with the SO-101 arm, so that grasp success can be measured physically.
