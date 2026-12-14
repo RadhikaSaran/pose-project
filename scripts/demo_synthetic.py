@@ -168,13 +168,13 @@ def main():
     gpos, gang = grasp_error(pose_est, pose_gt, T_GRASP)
 
     panels = []
-    panels.append(panel(photo, crop, '1. The photo (input)',
-                        ['One RGB image. The computer only sees pixels.']))
+    panels.append(panel(photo, crop, '(1) Input image',
+                        ['Single RGB image of the object.']))
 
     p2 = photo.copy()
     p2[mask] = (0.45 * p2[mask] + 0.55 * np.array([255, 0, 255])).astype(np.uint8)
-    panels.append(panel(p2, crop, '2a. Network: finds the object',
-                        ['PVNet (pretrained) paints the object pixels.']))
+    panels.append(panel(p2, crop, '(2a) Segmentation',
+                        ['Object pixels predicted by the network.']))
 
     k = 3
     p3 = photo.copy()
@@ -185,34 +185,34 @@ def main():
             cv2.arrowedLine(p3, (int(x), int(y)), (int(x + 9 * v[0]), int(y + 9 * v[1])), YELLOW, 1,
                             cv2.LINE_AA, tipLength=0.4)
     dot(p3, kp2d_gt[k], GREEN, 7)
-    panels.append(panel(p3, crop, '2b. Network: arrows to keypoint #4',
-                        ['Every object pixel points at where it thinks', 'keypoint #4 is (green). Some are wrong.']))
+    panels.append(panel(p3, crop, '(2b) Direction field, keypoint 4',
+                        ['Predicted direction at each object pixel;', 'green: true keypoint location.']))
 
     p4 = photo.copy()
     for i in range(9):
         dot(p4, kp2d_gt[i], GREEN, 7)
         dot(p4, kp2d[i], RED, 4)
-    panels.append(panel(p4, crop, '3. YOUR CODE: voting',
-                        ['Where most arrows agree = keypoint.', 'red = voted   green = true (%.1f px off)'
+    panels.append(panel(p4, crop, '(3) RANSAC voting',
+                        ['Keypoints where the directions agree.', 'red: estimated, green: true (mean error %.1f px)'
                          % np.linalg.norm(kp2d - kp2d_gt, axis=1).mean()]))
 
     p5 = photo.copy()
     draw_wire(p5, pose_gt, GREEN, 3)
     draw_wire(p5, pose_est, RED, 1)
-    panels.append(panel(p5, crop, '4. YOUR CODE: PnP -> 3D pose',
-                        ['9 dots + 3D model = where & how it is turned.', 'off by %.1f deg, %.1f cm'
+    panels.append(panel(p5, crop, '(4) PnP pose estimate',
+                        ['Pose from 9 keypoints and the 3D model.', 'error: %.1f deg, %.1f cm'
                          % (err['rot_err_deg'], err['trans_err_cm'])]))
 
     p6 = photo.copy()
     draw_gripper(p6, pose_gt, T_GRASP, K, OPENING, FINGER, GREEN, 3)
     draw_gripper(p6, pose_est, T_GRASP, K, OPENING, FINGER, RED, 2)
-    panels.append(panel(p6, crop, '5. Grasp demo',
-                        ['Gripper placed using the pose. green = ideal', 'red = from estimate (%.0f mm, %.0f deg off)'
+    panels.append(panel(p6, crop, '(5) Grasp placement',
+                        ['green: grasp from true pose', 'red: from estimated pose (%.0f mm, %.0f deg)'
                          % (gpos, gang)]))
     save('1_pipeline_steps.png', grid(panels, 3))
 
     # ---- what bigger pose errors do to the grasp ----
-    cases = [(2, 0.003, 'small error'), (6, 0.007, 'medium error'), (22, 0.03, 'large error')]
+    cases = [(2, 0.003, 'Small error'), (6, 0.007, 'Medium error'), (22, 0.03, 'Large error')]
     panels = []
     for deg, shift, name in cases:
         dR, _ = cv2.Rodrigues(np.radians(deg) * np.array([0.3, 0.8, 0.5]) / np.linalg.norm([0.3, 0.8, 0.5]))
@@ -226,9 +226,9 @@ def main():
         draw_wire(img, bad, RED, 1)
         draw_gripper(img, pose_gt, T_GRASP, K, OPENING, FINGER, GREEN, 3)
         draw_gripper(img, bad, T_GRASP, K, OPENING, FINGER, RED, 2)
-        panels.append(panel(img, crop, '%s: %s' % (name, 'WOULD GRAB IT' if ok else 'WOULD MISS'),
-                            ['pose off by %d deg and %.1f cm' % (deg, 100 * shift),
-                             'fingers off by %.0f mm sideways (slack %.0f mm)' % (lat, TOL_LATERAL_MM)]))
+        panels.append(panel(img, crop, '%s: %s' % (name, 'grasp succeeds' if ok else 'grasp fails'),
+                            ['pose error: %d deg, %.1f cm' % (deg, 100 * shift),
+                             'lateral error %.0f mm (clearance %.0f mm)' % (lat, TOL_LATERAL_MM)]))
     save('2_pose_error_vs_grasp.png', grid(panels, 3))
 
 

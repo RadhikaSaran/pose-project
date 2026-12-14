@@ -44,16 +44,16 @@ def storyboard(fr, raw_path, pts, T_grasp, g, cls):
     iou = (raw_mask & gt_mask).sum() / max((raw_mask | gt_mask).sum(), 1)
     stray = int((raw_mask & ~mask).sum())
 
-    panels = [panel(photo, crop, '1. The photo (frame %d)' % fr.idx,
-                    ['Real LINEMOD test photo. Input to everything.'])]
+    panels = [panel(photo, crop, '(1) Input image, frame %d' % fr.idx,
+                    ['LINEMOD test image.'])]
 
     p = photo.copy()
     p[raw_mask] = (0.45 * p[raw_mask] + 0.55 * np.array([255, 0, 255])).astype(np.uint8)
     cnts, _ = cv2.findContours(gt_mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     cv2.drawContours(p, cnts, -1, GREEN, 2)
-    panels.append(panel(p, crop, '2a. PVNet: object pixels',
-                        ['pink = PVNet says "cat", green = true outline',
-                         'IoU %.2f; my code drops %d stray-blob px' % (iou, stray)]))
+    panels.append(panel(p, crop, '(2a) Segmentation',
+                        ['magenta: predicted mask, green: true outline',
+                         'IoU %.2f; %d px removed by the region filter' % (iou, stray)]))
 
     k = 8
     p = photo.copy()
@@ -65,16 +65,16 @@ def storyboard(fr, raw_path, pts, T_grasp, g, cls):
             cv2.arrowedLine(p, (int(x), int(y)), (int(x + 8 * v[0]), int(y + 8 * v[1])), YELLOW, 1,
                             cv2.LINE_AA, tipLength=0.4)
     dot(p, gt2d[k], GREEN, 6)
-    panels.append(panel(p, crop, '2b. PVNet: arrows to the center point',
-                        ['Each pink pixel points to where it thinks', "the cat's center is (green = true)."]))
+    panels.append(panel(p, crop, '(2b) Direction field, center keypoint',
+                        ['Predicted direction at each object pixel;', 'green: true keypoint location.']))
 
     p = photo.copy()
     for i in range(len(gt2d)):
         dot(p, gt2d[i], GREEN, 6)
         if np.isfinite(kp2d[i]).all():
             dot(p, kp2d[i], RED, 3)
-    panels.append(panel(p, crop, '3. MY CODE: voting -> 9 keypoints',
-                        ['red = my voted keypoints, green = true', 'mean error %.1f px'
+    panels.append(panel(p, crop, '(3) RANSAC voting',
+                        ['red: estimated keypoints, green: true', 'mean error %.1f px'
                          % np.nanmean(np.linalg.norm(kp2d - gt2d, axis=1))]))
 
     p = photo.copy()
@@ -82,19 +82,19 @@ def storyboard(fr, raw_path, pts, T_grasp, g, cls):
     draw_box(p, fr.pose, corners, fr.K, GREEN, 3)
     if pose is not None:
         draw_box(p, pose, corners, fr.K, RED, 2)
-    panels.append(panel(p, crop, '4. MY CODE: PnP -> 3D pose',
-                        ['green = true pose, red = mine', 'off by %.1f deg, %.1f cm -> %s'
+    panels.append(panel(p, crop, '(4) PnP pose estimate',
+                        ['green: true pose, red: estimated pose', 'error: %.1f deg, %.1f cm (%s)'
                          % (err['rot_err_deg'], err['trans_err_cm'],
-                            'CORRECT (ADD)' if err['add_ok'] else 'WRONG (ADD)')]))
+                            'ADD-0.1d correct' if err['add_ok'] else 'ADD-0.1d incorrect')]))
 
     p = photo.copy()
     draw_gripper(p, fr.pose, T_grasp, fr.K, g['opening_m'], g['finger_len_m'], GREEN, 3)
     gtxt = ''
     if pose is not None:
         draw_gripper(p, pose, T_grasp, fr.K, g['opening_m'], g['finger_len_m'], RED, 2)
-        gtxt = 'gripper off by %.0f mm' % grasp_error(pose, fr.pose, T_grasp)[0]
-    panels.append(panel(p, crop, '5. Grasp from my pose',
-                        ['green = where it should grab, red = mine', gtxt]))
+        gtxt = 'grasp position error %.0f mm' % grasp_error(pose, fr.pose, T_grasp)[0]
+    panels.append(panel(p, crop, '(5) Grasp placement',
+                        ['green: from true pose, red: from estimate', gtxt]))
     return grid(panels, 3), err
 
 
