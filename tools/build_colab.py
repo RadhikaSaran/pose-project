@@ -322,12 +322,14 @@ Copies the tables and the best figures into `results/paper/`, and writes `result
 with every table in one place. That file plus the figures is what we use to write the first draft.
 """)
 code(r"""
+!python scripts/analyze_errors.py --pvnet-root /content/clean-pvnet --cls $CLS
 import shutil
 P = 'results/paper'; os.makedirs(P, exist_ok=True)
 picks = (['results/network_preview.png'] + sorted(glob.glob('results/explain/*.png')) +
          ['results/cdf_rotation.png', 'results/cdf_translation.png', 'results/cdf_add.png'] +
          sorted(glob.glob('results/vis/vis_*.png'))[:3] + sorted(glob.glob('results/vis/worst_*.png'))[:2] +
-         sorted(glob.glob('results/grasp/*.png'))[:3] + sorted(glob.glob('results/check/*.png'))[:1])
+         sorted(glob.glob('results/grasp/*.png'))[:3] + sorted(glob.glob('results/check/*.png'))[:1] +
+         sorted(glob.glob('results/fig_*.png')))
 for p in picks:
     if os.path.exists(p):
         shutil.copy(p, os.path.join(P, os.path.relpath(p, 'results').replace(os.sep, '_')))
@@ -339,6 +341,7 @@ txt = '# All numbers (LINEMOD ' + CLS + ')\n\n'
 txt += section('Main results (all test photos)', 'results/summary.md')
 txt += section('Compared with published results', 'results/summary_vs_published.md')
 txt += section('Ablations (200 test photos)', 'results/ablation.md')
+txt += section('Error analysis', 'results/analysis.md')
 if os.path.exists('results/grasp_summary.csv'):
     txt += '## Grasp error\n\n```\n' + pd.read_csv('results/grasp_summary.csv').to_string() + '\n```\n\n'
 if os.path.exists('results/keypoint_check.csv'):

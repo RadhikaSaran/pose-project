@@ -9,3 +9,5 @@ demo_output/
 *.pth
 *.npz
 *.tar.gz
+pvnet_results*/
+*.zip
