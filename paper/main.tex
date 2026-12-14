@@ -269,6 +269,36 @@ be frozen during fine-tuning. A single Google Colab notebook runs everything, fr
 tables and figures, on a free T4 GPU in about 1.5 hours; the repository README lists every step. The network
 takes 28\,ms per image on the GPU, and voting plus PnP 0.34\,s on the CPU.
 
+\paragraph{Development process.}
+The final system was reached in stages, each prompted by a result that fell short (Table~\ref{tab:progress}).
+The released checkpoint was far below the paper; after ruling out errors on our side (color order, input
+normalization, BatchNorm mode, keypoint definitions), the false-region filter recovered most of the image-space
+accuracy. Fine-tuning then failed once, because BatchNorm re-estimated its statistics from small single-object
+batches, and worked after freezing them. Finally, an ablation in which our own refinement fix scored \emph{worse}
+led to the depth analysis of Sec.~\ref{sec:where} and to the scale calibration.
+
+\begin{table}[t]
+\begin{center}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}
+\toprule
+Stage & ADD-0.1d & 2D proj. & Images \\
+\midrule
+Released checkpoint, no filter & 10.0 & 20.0 & 20 \\
++ false-region filter & 30.0 & 76.5 & 200 \\
++ fine-tuning on real images & 55.3 & 99.8 & 1002 \\
++ scale calibration & \textbf{85.5} & \textbf{99.8} & 1002 \\
+\midrule
+PVNet~\cite{peng2019pvnet} & 79.3 & 99.3 & 1002 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\caption{Accuracy (\%) through the development stages. The first row is a 20-image pilot and the second the
+200-image ablation subset, so the early rows are indicative only.}
+\label{tab:progress}
+\end{table}
+
 %-------------------------------------------------------------------------
 \section{Experiments}
 \label{sec:exp}
