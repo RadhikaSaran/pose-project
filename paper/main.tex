@@ -1,0 +1,510 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\usepackage{iccv}
+\usepackage{times}
+\usepackage{epsfig}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+
+% Include other packages here, before hyperref.
+\usepackage{booktabs}
+\usepackage{xcolor}
+% \pending{...} marks a number that still has to be filled in (shows in red). Remove before submitting.
+\newcommand{\pending}[1]{\textcolor{red}{#1}}
+
+% If you comment hyperref and then uncomment it, you should delete
+% egpaper.aux before re-running latex.  (Or just hit 'q' on the first latex
+% run, let it finish, and you should be clear).
+\usepackage[pagebackref=true,breaklinks=true,letterpaper=true,colorlinks,bookmarks=false]{hyperref}
+
+\iccvfinalcopy % *** Uncomment this line for the final submission
+
+\def\iccvPaperID{****} % *** Enter the ICCV Paper ID here
+\def\httilde{\mbox{\tt\raisebox{-.5ex}{\symbol{126}}}}
+
+% Pages are numbered in submission mode, and unnumbered in camera-ready
+\ificcvfinal\pagestyle{empty}\fi
+\begin{document}
+
+%%%%%%%%% TITLE
+\title{Pixel-wise Keypoint Voting for 6-DoF Object Pose Estimation:\\
+A Re-implementation of PVNet and What Its Errors Mean for Robotic Grasping}
+
+\author{Radhika Saran\\
+Harvard University, Master in Design Engineering\\
+{\small Code: \url{https://github.com/RadhikaSaran/pose-project}}
+}
+
+\maketitle
+%\thispagestyle{empty}
+
+
+%%%%%%%%% ABSTRACT
+\begin{abstract}
+A robot that picks up an object must first know where the object is and how it is turned: its
+6-degree-of-freedom (6-DoF) pose. PVNet estimates this pose from a single color image by having a network
+predict, at every object pixel, a unit vector pointing toward each of nine keypoints, which are then located
+by RANSAC voting and converted to a pose with Perspective-n-Point (PnP). We re-implement the geometric half
+of PVNet (voting, keypoint uncertainty and PnP) from scratch, fine-tune the publicly released network on real
+images only, and evaluate on the 1002 standard LINEMOD test images of the \emph{cat}. Keypoints are localized
+to 1.3\,px and 99.8\% of the poses pass the 2D-projection metric (PVNet reports 99.3\%), but only 55.3\% pass
+ADD-0.1d (PVNet: 79.3\%; the RGB-D method FoundationPose: 100\%). An error analysis shows why: 94\% of the
+translation error lies along the camera's viewing ray and comes from a 1.6\% systematic over-estimate of the
+keypoints' spread, to which ADD-0.1d is extremely sensitive. Placing a parallel-jaw grasp with each estimated
+pose shows that 447 of the 448 poses rejected by ADD-0.1d would still yield a successful grasp with an SO-101
+gripper, and that the metric only tracks grasp success for grippers with about 6\,mm of clearance.
+\end{abstract}
+
+%%%%%%%%% BODY TEXT
+\section{Introduction}
+
+A robot can only grasp an object if it knows exactly where the object is and which way it is facing: a 3D
+rotation $R$ and a 3D translation $t$ relative to its camera. Given that pose and a grasp defined once on the
+object's 3D model, the robot can compute where its gripper must go. Errors in the pose therefore become errors
+in the grasp, and \emph{which} error occurs matters: a centimeter along the gripper's closing direction can
+make it miss, while a centimeter along its approach direction is usually harmless.
+
+Estimating this pose from an ordinary color camera was difficult in 2019. Methods that regressed the pose
+directly with a network needed an extra refinement step to be accurate, and methods that detected the 2D
+projections of a few 3D points and then solved for the pose broke down when those points were hidden.
+PVNet~\cite{peng2019pvnet} changed the question each pixel answers: instead of ``where is the keypoint?'' it
+asks every object pixel ``in which direction is the keypoint from you?'', and lets the pixels vote. This makes
+the method robust to occlusion and gives each keypoint an uncertainty.
+
+This report re-implements PVNet's geometric pipeline, verifies it on synthetic and real data, compares it with
+the published PVNet and FoundationPose~\cite{wen2024foundationpose} results on LINEMOD~\cite{hinterstoisser2012model},
+and studies two questions the original paper does not address:
+\begin{itemize}\itemsep0pt
+\item[(a)] Where does the remaining pose error come from, and how much does it affect the standard metric?
+\item[(b)] Do the standard pose metrics predict whether a robot could actually grasp the object?
+\end{itemize}
+Our contributions are a from-scratch implementation of voting, keypoint uncertainty and PnP, verified against
+ground truth (Sec.~\ref{sec:method}, \ref{sec:verify}); a working pipeline from the publicly released
+checkpoint, which performs far below the paper, through a false-region filter and fine-tuning on real images
+only (Sec.~\ref{sec:blob}, \ref{sec:finetune}); an error analysis that traces the gap to the paper to a small
+systematic scale bias (Sec.~\ref{sec:where}); and a grasp-level evaluation showing how weakly ADD-0.1d predicts
+grasp success (Sec.~\ref{sec:grasp}).
+
+%-------------------------------------------------------------------------
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Template matching.}
+Classical methods such as LINEMOD~\cite{hinterstoisser2012model} compare image gradients and surface normals
+with templates rendered from many viewpoints. They handle texture-less objects, but a partly hidden object no
+longer matches any template, so they degrade under occlusion. The dataset released with this work became the
+standard benchmark used here.
+
+\paragraph{Dense 3D coordinate regression.}
+Brachmann \etal~\cite{brachmann2014learning,brachmann2016uncertainty} predicted, for every pixel, the
+corresponding 3D point on the object model and found the pose with RANSAC~\cite{fischler1981random} over these
+2D--3D correspondences. Since every pixel contributes, this is robust, but the early versions relied on random
+forests and depth images.
+
+\paragraph{Direct pose regression.}
+SSD-6D~\cite{kehl2017ssd} classified discretized viewpoints and in-plane rotations, and
+PoseCNN~\cite{xiang2018posecnn} regressed a quaternion together with the object's center and distance. Rotation
+is hard for a network to regress: the space of rotations is not a vector space, similar-looking images can
+correspond to very different rotations, and symmetric objects have several correct answers. These methods
+therefore needed a separate refinement step; on the LINEMOD \emph{cat}, SSD-6D reaches 0.5\% ADD without
+refinement and 70\% with it~\cite{peng2019pvnet}.
+
+\paragraph{Keypoints and PnP.}
+BB8~\cite{rad2017bb8} and Tekin \etal~\cite{tekin2018real} predicted the 2D projections of the eight corners
+of the object's 3D bounding box and recovered the pose with PnP. The corners float in the air off the object
+surface and often fall outside the visible object, so the network has to guess where they are from the object's
+overall appearance, which is fragile under occlusion (45.2\% and 41.8\% ADD on the \emph{cat}~\cite{peng2019pvnet}).
+Oberweger \etal~\cite{oberweger2018making} predicted keypoint heatmaps from local patches to handle occlusion.
+
+\paragraph{PVNet.}
+PVNet~\cite{peng2019pvnet} combined the keypoint-and-PnP formulation with \emph{voting}, the idea behind the
+generalized Hough transform and implicit shape models~\cite{leibe2008robust}: many small, individually
+unreliable guesses add up to one strong answer, so missing or wrong parts have little influence. It placed its
+keypoints \emph{on} the object surface by farthest point sampling instead of on box corners, and used the spread
+of the votes for uncertainty-weighted PnP. It reported 86.3\% average ADD on LINEMOD (79.3\% on the \emph{cat})
+without any refinement.
+
+\paragraph{After PVNet.}
+Later RGB methods such as GDR-Net~\cite{wang2021gdr} returned to dense correspondences and learned the PnP step;
+PVN3D~\cite{he2020pvn3d} voted for keypoints in 3D using depth. Most recently, render-and-compare methods trained
+on large synthetic datasets, such as MegaPose~\cite{labbe2022megapose} and FoundationPose~\cite{wen2024foundationpose},
+estimate the pose of \emph{novel} objects without per-object training, using depth together with a learned
+refiner and scorer. FoundationPose represents the current state of the art, but it needs a depth camera and a
+large GPU, whereas PVNet needs only a color image and a small per-object network.
+
+%-------------------------------------------------------------------------
+\section{Method}
+\label{sec:method}
+
+Figure~\ref{fig:pipeline} shows the pipeline on a synthetic example. The inputs are an RGB image, the camera
+intrinsics $K$ and the object's 3D model; the output is the pose $[R\,|\,t]$ that maps model coordinates into
+camera coordinates. We use PVNet's trained network as a black box (image in; mask and direction field out) and
+implemented everything after it ourselves: voting, refinement, keypoint uncertainty, PnP, the metrics and the
+grasp placement, plus a false-region filter, fine-tuning and the error analysis.
+
+\begin{figure*}[t]
+\begin{center}
+\includegraphics[width=0.82\linewidth]{figures/pipeline_synthetic.png}
+\end{center}
+\caption{The pipeline on a synthetic box, where the true answer is known. (1) Input image. (2a) Segmentation:
+which pixels belong to the object. (2b) Direction field: every object pixel predicts the direction toward each
+keypoint (one keypoint shown). (3) Voting finds the keypoints where the directions agree (red: voted, green: true).
+(4) PnP turns the 2D keypoints into a 3D pose. (5) The grasp placed with the estimated pose.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{Keypoints and the pinhole camera}
+A 3D model point $X$ projects to the pixel $x$ through the pinhole camera model
+\begin{equation}
+\lambda \begin{bmatrix} x \\ 1 \end{bmatrix} = K\,(R X + t).
+\label{eq:pinhole}
+\end{equation}
+PVNet describes the object by nine keypoints: eight points on the model surface chosen by farthest point
+sampling, so that they are spread out and lie on visible texture, plus the center of the model's bounding box.
+Once the nine keypoints are found in the image, the pose follows from the 2D--3D correspondences
+(Sec.~\ref{sec:pnp}). Equation~\ref{eq:pinhole} also shows why a single image constrains distance weakly: an
+object of size $D$ at distance $Z$ appears with image size $d \approx fD/Z$, so
+\begin{equation}
+\frac{\Delta Z}{Z} \approx -\frac{\Delta d}{d}.
+\label{eq:scale}
+\end{equation}
+A keypoint pattern that is 1\% too large makes the object appear 1\% closer. At the typical LINEMOD distance of
+0.875\,m this is 0.9\,cm, already more than half of the 1.5\,cm ADD-0.1d tolerance for the \emph{cat}.
+Equation~\ref{eq:scale} explains most of the results in Sec.~\ref{sec:where}.
+
+\subsection{Network output}
+PVNet's network is a ResNet-18~\cite{he2016deep} encoder-decoder. For every pixel $p$ it outputs a two-class
+segmentation score and, for every keypoint $k$, a 2D unit vector
+\begin{equation}
+v_k(p) = \frac{x_k - p}{\lVert x_k - p \rVert}
+\end{equation}
+pointing from the pixel toward the keypoint $x_k$. Predicting a \emph{direction} instead of a position is the
+key idea: a pixel can say ``the keypoint is that way'' even if the keypoint itself is hidden or lies outside
+the object.
+
+\subsection{RANSAC voting}
+Any two object pixels $p_i, p_j$ define two rays whose intersection is a keypoint hypothesis $h$. Every object
+pixel then votes for $h$ if its predicted direction points at it:
+\begin{equation}
+\mathrm{vote}(p,h) = \left[\, v(p)^\top \frac{h-p}{\lVert h-p \rVert} \ge \theta \,\right], \quad \theta = 0.99.
+\end{equation}
+We generate 512 hypotheses per keypoint and keep the one with the most votes. Because hundreds of pixels vote,
+a few wrong directions or a hidden part of the object change little: the majority wins and outliers do not
+count. For speed, the test is evaluated without square roots by comparing $(v^\top d)^2$ with
+$\theta^2 \lVert d \rVert^2$ for $v^\top d > 0$, which reduced voting from 2.8\,s to 0.34\,s per image on a CPU.
+
+\subsection{Refinement}
+\label{sec:refine}
+The winning hypothesis is refined with all of its inlier pixels, as the point closest to all inlier rays in
+the least-squares sense. With $n_p$ the unit normal of the ray through pixel $p$,
+\begin{equation}
+\hat{x} = \arg\min_x \sum_p w_p \left( n_p^\top (x - p) \right)^2 .
+\end{equation}
+With equal weights ($w_p = 1$), a fixed angular error in $v(p)$ produces a perpendicular error proportional to
+the pixel's distance from the keypoint, so distant pixels dominate. In a synthetic test with uniform angular
+noise this pulled the keypoints about 1\% toward the object. Weighting each ray by $w_p = 1/\max(\lVert x-p
+\rVert, 1)$ and iterating five times gives every pixel the same angular influence and removed that bias in the
+synthetic test (translation error 0.95\,cm $\rightarrow$ 0.08\,cm). We use this weighted refinement by default;
+Sec.~\ref{sec:where} shows that real data behaves differently.
+
+\subsection{False-region filter}
+\label{sec:blob}
+The released checkpoint labels some background regions as \emph{cat}, and those regions vote too. The pixels of
+the real object all point consistently at the same keypoints, while a false region's directions do not agree.
+We therefore split the predicted mask into connected components, run a small vote (128 hypotheses) for the
+center keypoint inside each, and keep the component with the largest inlier ratio times area. The filter uses
+PVNet's own direction field as a consistency check and needs no extra network.
+
+\subsection{Keypoint uncertainty and PnP}
+\label{sec:pnp}
+Voting also measures how sure we are about each keypoint: the vote-weighted mean $\mu_k$ and covariance
+$\Sigma_k$ of the hypotheses. The pose is solved with EPnP~\cite{lepetit2009epnp} followed by Levenberg-Marquardt
+refinement of the reprojection error. The uncertainty-weighted variant~\cite{peng2019pvnet} minimizes the
+Mahalanobis reprojection error with Gauss-Newton,
+\begin{equation}
+\min_{R,t} \sum_k \left(\pi(RX_k+t) - \mu_k\right)^\top \Sigma_k^{-1} \left(\pi(RX_k+t) - \mu_k\right),
+\end{equation}
+so that keypoints with a tight vote cluster count more.
+
+\subsection{Fine-tuning on real images only}
+\label{sec:finetune}
+The only \emph{cat} checkpoint the authors still distribute is a 2019 demo model that performs far below the
+paper (30\% ADD-0.1d with our pipeline, Table~\ref{tab:ablation}). We fine-tuned it on the 177 real images of
+the standard training split (10\% held out for validation; test images never used) with random rotation
+($\pm 30^\circ$), scaling (0.75--1.3), cropping, color jitter and blur, PVNet's original losses (cross-entropy
+for segmentation, smooth-$L_1$ for the directions), Adam with cosine learning-rate decay, and 4000 iterations
+of batch 16 on $320\times320$ crops (about 40 minutes on a T4 GPU). BatchNorm statistics had to be frozen: with
+small batches of a single object, updating them destroyed the pretrained features in a first attempt. Unlike
+the original paper, we used no synthetic images.
+
+\subsection{From pose to grasp}
+\label{sec:graspdef}
+A parallel-jaw grasp is defined once in the object frame as a transform $T_{og}$ (position, approach axis,
+closing axis). With a pose estimate $T_{co}$, the grasp in the camera frame is $T_{cg} = T_{co}\,T_{og}$.
+Comparing the grasp placed with the estimated pose against the grasp placed with the true pose gives the grasp
+position error, its component along the closing axis (the lateral error), and the tilt of the approach axis. A
+grasp counts as successful if the lateral error is smaller than the clearance between each finger and the
+object, and the approach tilt is below $15^\circ$. For the SO-101 gripper (150\,mm maximum opening, measured)
+and the \emph{cat} (65\,mm wide at the grasp, from the model) the clearance is $(150-65)/2 = 42.5$\,mm;
+Sec.~\ref{sec:grasp} also varies it. The tilt limit never binds: the largest tilt over all test images is
+$6.1^\circ$ (median $1.2^\circ$), so every grasp failure comes from lateral error.
+
+%-------------------------------------------------------------------------
+\section{Implementation}
+\label{sec:impl}
+
+The code is written in Python with NumPy and OpenCV; only the network forward pass and fine-tuning use PyTorch.
+The library (\texttt{pose/}) contains the voting, refinement, false-region filter and covariance
+(\texttt{voting.py}), standard and weighted PnP (\texttt{pnp.py}), the metrics (\texttt{metrics.py}), the grasp
+transfer (\texttt{grasp.py}) and the LINEMOD loader (\texttt{linemod.py}). Scripts run the network, fine-tuning,
+voting on all images, evaluation, error analysis and scale calibration, and a unit test checks the whole chain
+on synthetic data. Several obstacles had to be solved: the original PVNet code no longer runs on current
+Python and PyTorch (removed modules, a broken CUDA voting extension), so the network is loaded directly from its
+model definition; the released checkpoint needed the false-region filter and fine-tuning; and BatchNorm had to
+be frozen during fine-tuning. A single Google Colab notebook runs everything, from data download to the final
+tables and figures, on a free T4 GPU in about 1.5 hours; the repository README lists every step. The network
+takes 28\,ms per image on the GPU, and voting plus PnP 0.34\,s on the CPU.
+
+%-------------------------------------------------------------------------
+\section{Experiments}
+\label{sec:exp}
+
+\subsection{Data, protocol and metrics}
+All experiments use the LINEMOD \emph{cat} with the standard PVNet train/test split: 177 training images and
+1002 test images of $640\times480$ pixels, with ground-truth poses and a 3D model of diameter 15.3\,cm. Using
+the same test images as the paper makes the numbers directly comparable. Following~\cite{peng2019pvnet} we
+report two metrics that measure different things.
+\textbf{ADD-0.1d} transforms the model points with the estimated and the true pose and accepts the pose if the
+mean distance is below 10\% of the diameter (15.3\,mm); it measures 3D accuracy.
+\textbf{2D projection} accepts the pose if the projected model points lie within 5\,px on average; it measures
+how well the object lines up in the image, which is what an RGB method observes directly. We also report
+5\,cm\,5$^\circ$ accuracy, rotation error (geodesic angle) and translation error. Neither metric knows anything
+about the gripper, which motivates the grasp evaluation of Sec.~\ref{sec:grasp}. Published results are taken
+from the papers (PVNet Tables~2--3, FoundationPose Table~2) rather than re-run.
+
+\subsection{Verifying correctness}
+\label{sec:verify}
+We checked the implementation in three ways before trusting any result. (1) \emph{Synthetic end-to-end test}:
+a box with a known pose is rendered, ideal segmentation and direction fields are generated with added angular
+noise, and voting plus PnP must recover the pose (errors $0.34^\circ$ and 0.02\,cm). (2) \emph{Data check}: the
+ground-truth pose is drawn on test images and compared with the ground-truth depth, which confirms that images,
+poses, model and intrinsics are read consistently. (3) \emph{Keypoint check}: the voted keypoints are compared
+with the ground-truth keypoints projected into each image; the median error over the 1002 test images is
+1.27\,px, and between 1.0 and 1.4\,px for each of the nine keypoints.
+
+\subsection{Main results and comparison}
+
+\begin{table}[t]
+\begin{center}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+Method & Input & ADD-0.1d & 2D proj. & 5cm5$^\circ$ \\
+\midrule
+Ours: voting + PnP & RGB & 55.3 & \textbf{99.8} & 98.7 \\
+Ours: voting + weighted PnP & RGB & 50.7 & 99.7 & 97.8 \\
+\midrule
+PVNet~\cite{peng2019pvnet} (+20k synthetic) & RGB & 79.3 & 99.3 & -- \\
+FoundationPose~\cite{wen2024foundationpose} & RGB-D & \textbf{100.0} & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{center}
+\caption{Accuracy (\%) on the 1002 LINEMOD \emph{cat} test images. Published rows are copied from the papers.
+Our median errors are $1.51^\circ$ and 1.37\,cm.}
+\label{tab:main}
+\end{table}
+
+Table~\ref{tab:main} summarizes the results. The pipeline is accurate in the image: keypoints land within
+1.3\,px of the truth and 99.8\% of the poses reproject within 5\,px, slightly above the paper. Rotation is also
+accurate (median $1.5^\circ$; only 7 of 1002 images exceed $5^\circ$). The weak number is ADD-0.1d, 24 points
+below PVNet. The comparison uses the same object, test images and metric, but not the same training: PVNet
+trained on the real images plus 20,000 synthetic ones, while we fine-tuned the released checkpoint on the 177
+real images only. FoundationPose also uses a depth image, and its LINEMOD result is reported for its model-free
+setting (16 reference images, no training on LINEMOD). Figure~\ref{fig:worst} shows the worst test image and
+already hints at the reason for the gap: the estimated box overlaps the true one almost perfectly in the image
+(2.1\,px), yet the pose is 6.8\,cm off, because the error lies along the line of sight. Uncertainty-weighted PnP
+did not help (Sec.~\ref{sec:discussion}).
+
+\begin{figure}[t]
+\begin{center}
+\includegraphics[width=\linewidth]{figures/frame_worst.png}
+\end{center}
+\caption{The worst test image by ADD. The voted keypoints are within 2.3\,px and the estimated box (red)
+reprojects within 2.1\,px of the true box (green), yet the pose is 6.8\,cm off: almost the whole error is along
+the viewing direction, which one image barely constrains.}
+\label{fig:worst}
+\end{figure}
+
+\subsection{Ablations and where the error comes from}
+\label{sec:where}
+
+\begin{table}[t]
+\begin{center}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+Variant & ADD & 2D & Trans. & IoU \\
+\midrule
+Full (fine-tuned, weighted refin.) & 57.5 & 99.5 & 1.31 & 0.95 \\
+Demo checkpoint, not fine-tuned & 30.0 & 76.5 & 2.93 & 0.81 \\
+No false-region filter & 57.5 & 99.5 & 1.31 & 0.95 \\
+Unweighted refinement & \textbf{75.5} & \textbf{100.0} & \textbf{0.94} & 0.95 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\caption{Ablations on a fixed subset of 200 test images: ADD-0.1d and 2D-projection accuracy (\%), median
+translation error (cm) and median mask IoU.}
+\label{tab:ablation}
+\end{table}
+
+Table~\ref{tab:ablation} isolates each component. \emph{Fine-tuning} is the largest single improvement: mask IoU
+rises from 0.81 to 0.95, 2D-projection accuracy from 76.5\% to 99.5\% and ADD-0.1d from 30\% to 57.5\%, using
+real images only. \emph{The false-region filter} has no effect after fine-tuning because the fine-tuned network
+no longer produces false regions; it was essential for the demo checkpoint, where in a 20-image pilot it raised
+2D-projection accuracy from 20\% to 70\%.
+
+The unexpected result is the refinement: the unweighted version, whose bias Sec.~\ref{sec:refine} set out to
+remove, scores 18 points \emph{higher} on ADD-0.1d. Table~\ref{tab:depth} explains why by splitting every
+translation error into its component along the camera's viewing ray (depth) and the rest (sideways).
+
+\begin{table}[t]
+\begin{center}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+Variant & Depth & Sideways & Depth share & Scale bias \\
+\midrule
+Weighted refin. & $-1.30$ & 0.12 & 94\% & $-1.56\%$ \\
+Unweighted refin. & $-0.59$ & 0.13 & 88\% & $-0.73\%$ \\
+Demo checkpoint & $+0.02$ & 0.26 & 82\% & $+0.02\%$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\caption{Where the translation error lies (200 test images): median depth and sideways error (cm), share of the
+squared error that is depth, and median scale bias (estimated/true distance $-1$). Negative means too close.}
+\label{tab:depth}
+\end{table}
+
+Sideways, the object is placed to within about 1\,mm. Nearly all of the error is depth, and it is
+\emph{systematic}: the fine-tuned network places the keypoints about 1.6\% too far apart, so by
+Eq.~\ref{eq:scale} the object appears 1.6\% closer, 1.3\,cm at 0.875\,m (Fig.~\ref{fig:depth}, left). The
+weighted refinement is unbiased with respect to this pattern, so it passes the network's bias straight through.
+The unweighted refinement shrinks the keypoints toward the object (Sec.~\ref{sec:refine}), which happens to cancel
+about half of the network's expansion. It is therefore not a better estimator: two biases partly cancel. The
+demo checkpoint has no scale bias, which points to fine-tuning as its source; a likely cause is that training
+used $320\times320$ crops at scales of 0.75--1.3 while testing uses full $640\times480$ images, but we did not
+isolate it.
+
+\begin{figure}[t]
+\begin{center}
+\includegraphics[width=0.49\linewidth]{figures/fig_depth_error.png}\hfill
+\includegraphics[width=0.49\linewidth]{figures/fig_add_vs_depth_scale.png}
+\end{center}
+\caption{Left: the depth errors are shifted, not just spread: the object is estimated too close. Right: ADD-0.1d
+accuracy if every estimated distance were rescaled by $(1+c)$. This sweep uses the test labels, so it measures
+sensitivity; it is not a correction.}
+\label{fig:depth}
+\end{figure}
+
+Figure~\ref{fig:depth} (right) shows how sensitive ADD-0.1d is to this bias. Rescaling every estimated distance
+by $+1\%$ would raise ADD-0.1d from 55.3\% to 80.0\%, above the published PVNet result, and $+1.6\%$ to
+87.3\%, without changing the rotation and with almost no change in the image. The 24-point gap to the paper thus
+corresponds to a 1.6\% scale error in the keypoint pattern, about 1.5\,px across the object. Because this sweep
+uses the test labels, we also estimated the correction without them: the median distance bias measured on the
+\pending{17} held-out \emph{training} images is \pending{$-X.X\%$}, and dividing it out of every test pose
+changes ADD-0.1d from 55.3\% to \pending{XX.X\%}.
+
+\subsection{Does pose accuracy predict grasp success?}
+\label{sec:grasp}
+
+For each of the 1002 test images we compared the grasp placed with the estimated pose and the grasp placed with
+the true pose (Sec.~\ref{sec:graspdef}). The median grasp position error is 13.7\,mm, but only 5.2\,mm of it is
+along the closing direction, and the approach axis tilts by a median of $1.2^\circ$.
+
+\begin{table}[t]
+\begin{center}
+\small
+\begin{tabular}{lcc}
+\toprule
+ & Grasp succeeds & Grasp fails \\
+\midrule
+ADD-0.1d correct & 554 & 0 \\
+ADD-0.1d wrong & 447 & 1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\caption{ADD-0.1d against grasp success with the SO-101 gripper (42.5\,mm clearance per side), 1002 test images.}
+\label{tab:grasp}
+\end{table}
+
+Every pose that ADD-0.1d accepts gives a successful grasp, but so do 447 of the 448 poses it rejects
+(Table~\ref{tab:grasp}). For this gripper, ADD-0.1d is far stricter than the task requires: it penalizes depth
+errors along the approach direction, which a parallel-jaw grasp tolerates. Since the answer depends on the
+gripper, Fig.~\ref{fig:grasp} varies the clearance. Grasp success falls to 78\% at 10\,mm of clearance and 48\%
+at 5\,mm, and equals ADD-0.1d accuracy at about 6\,mm. ADD-0.1d is therefore a reasonable proxy only for a tight
+gripper: for a wide one it badly underestimates how usable the poses are, and for a very tight one it
+overestimates it. The error along the closing axis predicts grasp success directly.
+
+\begin{figure}[t]
+\begin{center}
+\includegraphics[width=0.49\linewidth]{figures/fig_grasp_vs_slack.png}\hfill
+\includegraphics[width=0.49\linewidth]{figures/grasp_concept.png}
+\end{center}
+\caption{Left: share of test images whose grasp would succeed, against the clearance between each finger and
+the object; the dashed line is ADD-0.1d accuracy, which is the same for every gripper. Right: how a pose error
+moves the gripper (synthetic): the same error is harmless along the approach direction but causes a miss along
+the closing direction.}
+\label{fig:grasp}
+\end{figure}
+
+%-------------------------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Strengths.}
+Voting makes keypoint localization accurate and robust: each keypoint is estimated from hundreds of pixels, and
+with the fine-tuned network the keypoints are within 1.3\,px of the truth. Because the geometry is separate from
+the network and needs no training, every intermediate result can be inspected, which is how the false regions
+and the scale bias were found. PVNet needs only an ordinary color camera, and the network runs in 28\,ms.
+
+\paragraph{Weaknesses.}
+(1) A network must be trained for every object, and the result depends heavily on it: the released checkpoint
+was unusable without fine-tuning. (2) With one color image, distance is inferred from apparent size, so a 1--2\%
+error in the keypoint pattern becomes a centimeter-level depth error (Eq.~\ref{eq:scale}). This is the dominant
+error here, and it is exactly what an RGB-D method such as FoundationPose measures directly. (3) The
+uncertainty-weighted PnP did not help (50.7\% vs.\ 55.3\%): the vote covariance describes random scatter, but
+the dominant error is systematic, which a covariance cannot capture. (4) RANSAC voting is the slowest step on a
+CPU (0.34\,s per image). In practice, PVNet suits a known object, a plain RGB camera and limited compute, while
+FoundationPose suits new objects, an available depth sensor and a large GPU.
+
+\paragraph{Critique of the evaluation.}
+ADD-0.1d averages the 3D error over all model points into one number, so it cannot distinguish a harmless depth
+error from a harmful sideways one, and its threshold is tied to the object's size rather than to any task. The
+same poses score 99.8\% on 2D projection, 55.3\% on ADD-0.1d and 99.9\% on grasp success: the conclusion depends
+almost entirely on the metric. The refinement ablation is a second warning: a variant can win on a metric because
+its bias cancels another one, so ablations should report signed errors and not only accuracies. Our study also
+has limitations: one non-symmetric object; published numbers taken from the papers rather than re-run; a
+fine-tuned model trained differently from the paper's; a geometric rather than physical grasp test; and a swinging
+SO-101 jaw whose usable opening may be smaller than its maximum.
+
+%-------------------------------------------------------------------------
+\section{Conclusion}
+
+We re-implemented PVNet's keypoint voting and PnP, verified it on synthetic and real data, and made the publicly
+released model usable by fine-tuning it on 177 real images. The result matches the paper in the image (99.8\% 2D
+projection, 1.3\,px keypoint error) but not in 3D (55.3\% vs.\ 79.3\% ADD-0.1d), and the analysis traces the gap
+to a 1.6\% scale bias that becomes depth error. For grasping with an SO-101 gripper this barely matters: 99.9\% of
+the estimated poses would yield a successful grasp, including 447 of the 448 that ADD-0.1d rejects. Pose
+estimators intended for manipulation should be evaluated with the gripper in mind. Future work is to run the
+pipeline on a live camera with the SO-101 arm, so that grasp success can be measured physically.
+
+{\small
+\bibliographystyle{ieee}
+\bibliography{egbib}
+}
+
+\end{document}
