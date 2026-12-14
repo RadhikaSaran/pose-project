@@ -85,6 +85,7 @@ def main():
     ap.add_argument('--pvnet-root', required=True, help='path to the clean-pvnet repo (with data/linemod)')
     ap.add_argument('--weights', default='', help='checkpoint (default: <pvnet-root>/data/model/pvnet/<cls>/199.pth)')
     ap.add_argument('--cls', default='cat')
+    ap.add_argument('--split', default='test', help='test (default) or train')
     ap.add_argument('--out', default=os.path.join(PROJECT, 'results', 'pvnet_raw'))
     ap.add_argument('--frames', default='', help='text file of frame numbers (default: all test frames)')
     ap.add_argument('--limit', type=int, default=0, help='only the first N frames (for testing)')
@@ -100,7 +101,7 @@ def main():
     device = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     print('[export] device:', device)
 
-    frames = load_test_frames(pvnet_root, args.cls)
+    frames = load_test_frames(pvnet_root, args.cls, args.split)
     if args.frames:
         keep = set(int(x) for x in open(args.frames).read().split())
         frames = [f for f in frames if f.idx in keep]

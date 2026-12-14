@@ -29,6 +29,7 @@ LABELS = {
     'pvnet_ours_weighted': 'PVNet + my voting + weighted PnP',
     'pvnet_ours_unweighted': 'PVNet + my voting (unweighted refinement)',
     'pvnet_ours_demo': 'PVNet demo checkpoint (not fine-tuned) + my voting',
+    'pvnet_ours_calibrated': 'PVNet + my voting + scale calibration',
     'pvnet_ours_noblob': 'PVNet + my voting (no blob filter)',
     'pvnet_official': 'PVNet (official voting)',
     'foundationpose_gt': 'FoundationPose (GT mask)',

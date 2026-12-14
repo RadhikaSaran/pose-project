@@ -296,6 +296,33 @@ print('\n==== Ablations (same 200 frames) ====')
 """)
 
 md(r"""
+## 9b. Scale calibration from held-out training photos (~5 min, GPU not required)
+
+The error analysis showed the fine-tuned network makes every object look ~1.6% too close.
+This measures that bias on the ~18 **training** photos that fine-tuning held out (never the test set),
+divides it out of every test pose, and re-scores. If you are coming back in a new session, first run
+steps 1, 2, 3 and 4 (they reuse the data saved in Drive), then this cell.
+""")
+code(r"""
+%cd /content/pose-project
+FT = f'{DRIVE_DIR}/cat_ft.pth' if DRIVE_DIR else '/content/pose-project/results/finetuned/cat_ft.pth'
+if not os.path.exists('results/pvnet_ours.csv') and DRIVE_DIR and os.path.exists(f'{DRIVE_DIR}/pvnet_results.zip'):
+    print('Restoring the earlier results from Drive ...')
+    !unzip -qo "$DRIVE_DIR/pvnet_results.zip" -d /content/pose-project
+!python scripts/calibrate_scale.py list --pvnet-root /content/clean-pvnet --cls $CLS
+!python scripts/export_pvnet_outputs.py --pvnet-root /content/clean-pvnet --cls $CLS --split train --frames results/heldout_train.txt --weights "$FT" --out results/pvnet_raw_heldout
+!python scripts/run_pvnet_voting.py --pvnet-root /content/clean-pvnet --cls $CLS --split train --raw results/pvnet_raw_heldout --tag _heldout
+!python scripts/calibrate_scale.py apply --pvnet-root /content/clean-pvnet --cls $CLS
+!python scripts/evaluate.py --methods pvnet_ours pvnet_ours_calibrated --published $CLS --out summary_calibrated
+
+!cd /content/pose-project && zip -qj /content/calibration_results.zip results/scale_calibration.json results/pvnet_ours_calibrated.csv results/pvnet_ours_heldout.csv results/summary_calibrated.md results/summary_calibrated_vs_published.md results/summary_calibrated.csv
+if DRIVE_DIR:
+    !cp /content/calibration_results.zip "$DRIVE_DIR/"
+from google.colab import files
+files.download('/content/calibration_results.zip')
+""")
+
+md(r"""
 ## 10. Pictures: estimated pose and the grasp
 
 Green = true, red = mine. First some typical frames, then the **worst** frames (for failure analysis),

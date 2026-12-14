@@ -79,6 +79,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--pvnet-root', required=True)
     ap.add_argument('--cls', default='cat')
+    ap.add_argument('--split', default='test', help='test (default) or train')
     ap.add_argument('--raw', default=os.path.join(PROJECT, 'results', 'pvnet_raw'))
     ap.add_argument('--out', default=os.path.join(PROJECT, 'results'))
     ap.add_argument('--frames', default='', help='text file of frame numbers (default: all exported)')
@@ -94,7 +95,7 @@ def main():
     ap.add_argument('--limit', type=int, default=0)
     args = ap.parse_args()
 
-    frames = [f for f in load_test_frames(args.pvnet_root, args.cls)
+    frames = [f for f in load_test_frames(args.pvnet_root, args.cls, args.split)
               if os.path.exists(os.path.join(args.raw, '%06d.npz' % f.idx))]
     if args.frames:
         keep = set(int(x) for x in open(args.frames).read().split())
